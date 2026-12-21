@@ -54,3 +54,50 @@ Run these inside `step-01-hello-world/`:
 ## Practice
 
 Practice: 1 D, 2 C, 3 A, 4 C, 5 A, 6 C, 7 B, 8 D, 9 B, 10 C, 11 A, 12 C, 13 B, 14 C, 15 C
+
+## Quick revision
+
+### MCP roles
+
+| Role   | Who             | Job                               |
+| ------ | --------------- | --------------------------------- |
+| Host   | Claude, ChatGPT | The AI app the user runs          |
+| Client | Inside the host | Talks to the server               |
+| Server | My Worker       | Offers tools and answers requests |
+
+The model decides which tool to call.
+
+### Remote and local servers
+
+- Remote (Streamable HTTP, `/mcp`): on the internet, one server for all users.
+- Local (stdio or MCPB): for files and apps on a laptop.
+
+### Stateless
+
+- The server keeps nothing between calls.
+- `createMcpHandler` is created once. Each request gets a new `McpServer`.
+- The 2026-07-28 spec removed `initialize` and sessions. It uses `server/discover` and `_meta`.
+
+### Parts of a tool
+
+- Name and description: the model reads them to pick a tool.
+- Input schema (Zod): bad input is rejected.
+- `structuredContent`: clean data next to the text.
+- `readOnlyHint`: the tool changes nothing.
+- `isError`: a clear error message, so the model can fix its call.
+
+### Testing
+
+- Before deploy: MCP Inspector on the local URL.
+- Proof that data does not mix: 20 calls at the same time.
+
+### Deploy and connect
+
+- Cloudflare Workers scale by themselves and cost almost nothing when idle.
+- `compatibilityDate` uses the UTC date.
+- Add a custom connector once in Claude. It also works on the phone.
+
+### Claude Code
+
+- To work on files on my machine, choose the Local environment.
+- For a big task: ask for a plan first, then approve the edits.
