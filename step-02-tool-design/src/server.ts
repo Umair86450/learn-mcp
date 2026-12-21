@@ -1,5 +1,49 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { channels, createNote, deleteNote, getNote, listNotes, Note, NoteList } from "./notes.ts";
+
+const id = z
+	.string()
+	// The default message is only the pattern. This one says what to do next.
+	.regex(/^\d{13}-[0-9a-f]{8}$/, "Not a note id. Call list_notes and copy the id from its result.")
+	.describe("The note's id, exactly as list_notes or create_note returned it.");
+
+// Every reply carries the data twice: structuredContent for programs, and a
+// short text for reading. Not every client shows the model structuredContent,
+// so anything the model may need (ids, note text) is in the text too.
+function reply<T extends Record<string, unknown>>(text: string, data: T) {
+	return { content: [{ type: "text" as const, text }], structuredContent: data };
+}
+
+// A failed call has no structured result, so the SDK skips the output schema.
+function fail(text: string) {
+	return { isError: true, content: [{ type: "text" as const, text }] };
+}
+
+const describe = (note: Note) =>
+	`${note.id} | ${note.createdAt} | ${note.channel} | ${note.account}`;
+
+// A wrong id is the usual failure, so the message says how to recover.
+const notFound = (noteId: string) =>
+	fail(
+		`No note with id "${noteId}". It may have been deleted. Call list_notes to see the current notes and their ids.`,
+	);
+
+// Turns an unexpected failure into a tool error the model can act on. The real
+// cause goes to the logs only, so internal details never reach the chat.
+async function guard<T>(nextStep: string, run: () => Promise<T>) {
+	try {
+		return await run();
+	} catch (error) {
+		console.error(error);
+		return fail(`The note store could not finish this request. ${nextStep}`);
+	}
+}
+
+// The hints below are advice to the host, not a lock: the server must still be
+// safe if a host ignores them. openWorldHint is false because these tools only
+// touch our own store, never the public internet.
+const READ_ONLY = { readOnlyHint: true, openWorldHint: false };
 
 // Builds a new server for every request (see src/index.ts).
 // Never create the McpServer at module level: one Worker copy serves many
@@ -12,88 +56,114 @@ export function createServer(): McpServer {
 
 	// Tool names, descriptions and schemas are prompts: the model reads them
 	// to decide which tool to call, so each one says what it is for and when
-	// NOT to use it.
+	// to use a different tool instead.
 	server.registerTool(
-		"greet",
+		"list_notes",
 		{
-			title: "Greet someone",
+			title: "List account notes",
 			description:
-				"Return a friendly greeting for a person. Use this only when the user asks to greet or welcome someone by name. Do not use it to tell the time.",
+				"List saved sales notes about customer accounts, newest first. Use this when the user asks what notes exist or what was said to a customer, and to find a note's id. Returns a short preview of each; use get_note for the full text.",
 			inputSchema: z.object({
-				name: z
+				limit: z.number().int().min(1).max(50).default(10).describe("How many notes to return."),
+				cursor: z
 					.string()
-					.trim()
-					.min(1)
-					.max(100)
-					.describe("The name of the person to greet, for example 'Ayesha'."),
+					.max(512)
+					.optional()
+					.describe("The nextCursor of the previous page, to get older notes."),
 			}),
-			outputSchema: z.object({ greeting: z.string() }),
-			// Reads nothing and changes nothing.
-			annotations: { readOnlyHint: true },
+			outputSchema: NoteList,
+			annotations: READ_ONLY,
 		},
-		async ({ name }) => {
-			const output = { greeting: `Hello, ${name}! Welcome to Stockroom.` };
-			return {
-				content: [{ type: "text", text: output.greeting }],
-				structuredContent: output,
-			};
-		},
+		async ({ limit, cursor }) =>
+			guard("Try again, and leave out the cursor to start from the newest note.", async () => {
+				const page = await listNotes(limit, cursor);
+				const lines = page.notes.map((note) => `${note.id} | ${note.account}: ${note.preview}`);
+				const more =
+					page.nextCursor === undefined ? "" : `\nOlder notes: cursor ${page.nextCursor}`;
+				return reply(lines.length === 0 ? "No notes found." : `${lines.join("\n")}${more}`, page);
+			}),
 	);
 
 	server.registerTool(
-		"get_time",
+		"get_note",
 		{
-			title: "Get the current time",
+			title: "Read one account note",
 			description:
-				"Return the current date and time in one time zone. Use this when the user asks what time or date it is, for example in Lahore. Do not use it to greet anyone.",
+				"Read the full text of one sales note by its id. Use list_notes first if you do not have the id.",
+			inputSchema: z.object({ id }),
+			outputSchema: Note,
+			annotations: READ_ONLY,
+		},
+		async (input) =>
+			guard("Try again in a moment.", async () => {
+				const note = await getNote(input.id);
+				return note === null ? notFound(input.id) : reply(`${describe(note)}\n${note.text}`, note);
+			}),
+	);
+
+	server.registerTool(
+		"create_note",
+		{
+			title: "Save an account note",
+			description:
+				"Save a new sales note about a customer account, for example after a call or a visit. Use this when the user asks to note, record or remember something about a customer.",
 			inputSchema: z.object({
-				timezone: z
+				account: z
 					.string()
-					.max(64)
-					.optional()
-					.describe(
-						"An IANA time zone name such as 'Asia/Karachi' or 'Europe/London'. Defaults to UTC.",
-					),
+					.trim()
+					.min(1, "Say which customer account the note is about.")
+					.max(100)
+					.describe("The customer account, for example 'Karachi Foods'."),
+				channel: z.enum(channels).default("other").describe("How the contact happened."),
+				text: z
+					.string()
+					.trim()
+					.min(1, "Say what the note should remember.")
+					.max(2000, "Keep the note under 2000 characters.")
+					.describe("What to remember, for example 'Ali wants a price list on Friday'."),
 			}),
-			outputSchema: z.object({
-				timezone: z.string(),
-				iso: z.string(),
-				formatted: z.string(),
+			outputSchema: Note,
+			// Adds a new note and never overwrites one. Calling it twice saves two.
+			annotations: {
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: false,
+				openWorldHint: false,
+			},
+		},
+		// The note may have been saved before the failure, so retrying blindly
+		// could store it twice.
+		async (input) =>
+			guard(
+				"Call list_notes to check whether the note was saved before trying again.",
+				async () => {
+					const note = await createNote(input);
+					return reply(`Saved note ${describe(note)}`, note);
+				},
+			),
+	);
+
+	server.registerTool(
+		"delete_note",
+		{
+			title: "Delete an account note",
+			description:
+				"Permanently delete one sales note by its id. Use this only when the user clearly asks to delete or remove a note.",
+			inputSchema: z.object({ id }),
+			outputSchema: Note,
+			// Removes data for good. Deleting the same id again changes nothing more.
+			annotations: {
+				readOnlyHint: false,
+				destructiveHint: true,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async (input) =>
+			guard("Call get_note with the same id to check whether it is still there.", async () => {
+				const note = await deleteNote(input.id);
+				return note === null ? notFound(input.id) : reply(`Deleted note ${describe(note)}`, note);
 			}),
-			annotations: { readOnlyHint: true },
-		},
-		async ({ timezone }) => {
-			const zone = timezone ?? "UTC";
-			const now = new Date();
-			let formatted: string;
-			try {
-				// Intl throws a RangeError for a name it does not know.
-				formatted = new Intl.DateTimeFormat("en-GB", {
-					timeZone: zone,
-					dateStyle: "full",
-					timeStyle: "long",
-				}).format(now);
-			} catch {
-				// A recoverable error: say what was wrong and how to fix it, so the
-				// model can retry with a valid name instead of giving up.
-				return {
-					isError: true,
-					content: [
-						{
-							type: "text",
-							text: `Unknown time zone "${zone}". Use an IANA name such as "Asia/Karachi" or "UTC".`,
-						},
-					],
-				};
-			}
-			const output = { timezone: zone, iso: now.toISOString(), formatted };
-			return {
-				// Not every client shows the model structuredContent, so anything the
-				// model may need is in the text too.
-				content: [{ type: "text", text: `${formatted} (${zone}), ISO: ${output.iso}` }],
-				structuredContent: output,
-			};
-		},
 	);
 
 	return server;
