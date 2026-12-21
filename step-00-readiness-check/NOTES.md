@@ -1,6 +1,7 @@
 # Step 00 notes: Are You Ready? Readiness Check
 
 Route: On my own
+Hours: in class 0 · at home 1 · total 1
 
 ## Tool versions
 
