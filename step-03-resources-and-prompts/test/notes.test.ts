@@ -79,3 +79,81 @@ it("gives each of 20 concurrent callers their own note", async () => {
 
 	notes.forEach((note, i) => expect(note.account).toBe(accounts[i]));
 });
+
+// Resources and prompts use the same endpoint, only the method differs.
+type RpcParams = { uri?: string; name?: string; arguments?: Record<string, string> };
+
+// Returns the reply as JSON text, so each test parses it with its own schema.
+async function rpc(method: string, params: RpcParams): Promise<string> {
+	const response = await exports.default.fetch("http://localhost/mcp", {
+		method: "POST",
+		headers: {
+			host: "localhost",
+			"content-type": "application/json",
+			accept: "application/json, text/event-stream",
+		},
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+	});
+	const text = await response.text();
+	return text.startsWith("{") ? text : (/^data: (.*)$/m.exec(text)?.[1] ?? "");
+}
+
+const Listed = z.object({
+	result: z.object({
+		resources: z.array(
+			z.object({ uri: z.string(), name: z.string(), title: z.string().optional() }),
+		),
+	}),
+});
+const Read = z.object({
+	result: z.object({ contents: z.array(z.object({ uri: z.string(), text: z.string() })) }),
+});
+const ErrorReply = z.object({
+	error: z.object({ code: z.number(), message: z.string(), data: z.object({ uri: z.string() }) }),
+});
+// The SDK's ResourceNotFoundError uses the InvalidParams code and puts the URI in data.
+const INVALID_PARAMS = -32_602;
+const Prompt = z.object({
+	result: z.object({ messages: z.array(z.object({ content: z.object({ text: z.string() }) })) }),
+});
+
+it("lists and reads a note as a resource", async () => {
+	const note = await createNote("Lahore Mart");
+	const uri = `note://${note.id}`;
+
+	const listed = Listed.parse(JSON.parse(await rpc("resources/list", {})));
+	const entry = listed.result.resources.find((r) => r.uri === uri);
+	expect(entry).toBeDefined();
+	// Each note needs its own title, or the picker shows the same label for all.
+	expect(entry?.title).toContain("Lahore Mart");
+
+	const read = Read.parse(JSON.parse(await rpc("resources/read", { uri })));
+	const text = read.result.contents[0]?.text ?? "";
+	expect(text).toContain("Account: Lahore Mart");
+	expect(text).toContain(note.text);
+
+	// A well-formed but unknown id must give a clear "Resource not found" error
+	// that names the URI, not a crash and not some other failure.
+	const gone = "note://0000000000000-deadbeef";
+	const missing = ErrorReply.parse(JSON.parse(await rpc("resources/read", { uri: gone })));
+	expect(missing.error.code).toBe(INVALID_PARAMS);
+	expect(missing.error.message).toContain("Resource not found");
+	expect(missing.error.data.uri).toBe(gone);
+});
+
+it("builds the summarize_notes prompt with and without an account", async () => {
+	const all = Prompt.parse(
+		JSON.parse(await rpc("prompts/get", { name: "summarize_notes", arguments: {} })),
+	);
+	expect(all.result.messages[0]?.content.text).toContain("all saved account notes");
+
+	const one = Prompt.parse(
+		JSON.parse(
+			await rpc("prompts/get", {
+				name: "summarize_notes",
+				arguments: { account: "Karachi Foods" },
+			}),
+		),
+	);
+	expect(one.result.messages[0]?.content.text).toContain('"Karachi Foods"');
+});
