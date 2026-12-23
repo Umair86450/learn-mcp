@@ -45,7 +45,7 @@ Run it: `npm install`, then `npm run dev`. Test it: `npm test`.
 - ChatGPT (checked on 2026-12-23): when asked to run `summarize_notes`, it said it found no such prompt, then wrote the summary with the notes tools. Its plugin page lists the app only, with no prompts or resources.
 - OpenAI docs (read 2026-12-23): the API guide says the model imports a server's tools (`mcp_list_tools`). In ChatGPT, resources are documented only for widget UI (`text/html;profile=mcp-app`). I found no page that documents a prompt or note-resource picker, so "not shown" is what I saw, not a promise that it is unsupported.
 - Resource read in Inspector returned the account, channel, date and text.
-- Screenshots: `claude.png`, `claude-tools.png`, `chatgpt.png`, `inspector-resource.png`, `inspector-prompt.png`.
+- Screenshots: `claude.png` and `chatgpt.png` are in this folder. The rest are in `screenshots/`: `claude-tools.png`, `claude-resource-menu.png`, `claude-resource-before-save.png`, `inspector-resource.png`, `inspector-prompt.png`.
 
 ## Tool, resource or prompt?
 
