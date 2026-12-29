@@ -4,9 +4,9 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
 	plugins: [cloudflare()],
-	// README.md belongs to the bootcamp, and step-check.md is the work-checker's
-	// report, saved unedited. Neither is ever reformatted.
-	fmt: { useTabs: true, ignorePatterns: ["README.md", "step-check.md"] },
+	// README.md belongs to the bootcamp. step-check.md and work/ hold reports that
+	// scripts wrote (the work-checker, the practice score). None is ever reformatted.
+	fmt: { useTabs: true, ignorePatterns: ["README.md", "step-check.md", "work/**"] },
 	lint: {
 		extends: [workersLint],
 		env: workersLint.env,

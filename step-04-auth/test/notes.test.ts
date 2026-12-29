@@ -1,42 +1,13 @@
-import { exports } from "cloudflare:workers";
 import { expect, it } from "vite-plus/test";
 import { z } from "zod";
 import { Note, NoteList } from "../src/notes.ts";
+import { ana, callToolAs, rpcAs } from "./support.ts";
+import type { ToolResult } from "./support.ts";
 
-// Checks the reply's shape at run time, instead of just assuming it.
-const ToolReply = z.object({
-	result: z.object({
-		isError: z.boolean().optional(),
-		content: z.tuple([z.object({ text: z.string() })]),
-		structuredContent: z.unknown().optional(),
-	}),
-});
-type ToolResult = z.infer<typeof ToolReply>["result"];
-
-async function callTool(name: string, args: Record<string, string>): Promise<ToolResult> {
-	const response = await exports.default.fetch("http://localhost/mcp", {
-		method: "POST",
-		headers: {
-			// Real clients always send Host. The handler checks it (it protects a
-			// local server from DNS rebinding), and a test request has none.
-			host: "localhost",
-			"content-type": "application/json",
-			accept: "application/json, text/event-stream",
-		},
-		body: JSON.stringify({
-			jsonrpc: "2.0",
-			id: 1,
-			method: "tools/call",
-			params: { name, arguments: args },
-		}),
-	});
-	expect(response.status).toBe(200);
-
-	// The reply is either plain JSON or one server-sent event ("data: {...}").
-	const text = await response.text();
-	const json = text.startsWith("{") ? text : (/^data: (.*)$/m.exec(text)?.[1] ?? "");
-	return ToolReply.parse(JSON.parse(json)).result;
-}
+// These tests run as Ana, an admin of Brightline. Tests about other people and
+// companies are in tenancy.test.ts.
+const callTool = (name: string, args: Record<string, string>): Promise<ToolResult> =>
+	callToolAs(ana, name, args);
 
 async function createNote(account: string): Promise<Note> {
 	const result = await callTool("create_note", { account, text: `Note for ${account}` });
@@ -81,22 +52,9 @@ it("gives each of 20 concurrent callers their own note", async () => {
 });
 
 // Resources and prompts use the same endpoint, only the method differs.
-type RpcParams = { uri?: string; name?: string; arguments?: Record<string, string> };
 
-// Returns the reply as JSON text, so each test parses it with its own schema.
-async function rpc(method: string, params: RpcParams): Promise<string> {
-	const response = await exports.default.fetch("http://localhost/mcp", {
-		method: "POST",
-		headers: {
-			host: "localhost",
-			"content-type": "application/json",
-			accept: "application/json, text/event-stream",
-		},
-		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-	});
-	const text = await response.text();
-	return text.startsWith("{") ? text : (/^data: (.*)$/m.exec(text)?.[1] ?? "");
-}
+const rpc = (method: string, params: Parameters<typeof rpcAs>[2]): Promise<string> =>
+	rpcAs(ana, method, params);
 
 const Listed = z.object({
 	result: z.object({

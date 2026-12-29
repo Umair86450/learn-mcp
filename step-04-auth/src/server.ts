@@ -1,6 +1,8 @@
+import { env } from "cloudflare:workers";
 import { McpServer, ResourceNotFoundError, ResourceTemplate } from "@modelcontextprotocol/server";
 import type { ServerNotifier } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import type { Identity } from "./tenant.ts";
 import { channels, createNote, deleteNote, getNote, listNotes, Note, NoteList } from "./notes.ts";
 
 const id = z
@@ -49,7 +51,7 @@ const READ_ONLY = { readOnlyHint: true, openWorldHint: false };
 // Builds a new server for every request (see src/index.ts).
 // Never create the McpServer at module level: one Worker copy serves many
 // requests at once, so anything shared there is shared between callers.
-export function createServer(notify: ServerNotifier): McpServer {
+export function createServer(notify: ServerNotifier, identity: Identity): McpServer {
 	const server = new McpServer({
 		name: "learn-mcp-step-04",
 		version: "1.0.0",
@@ -77,7 +79,7 @@ export function createServer(notify: ServerNotifier): McpServer {
 		},
 		async ({ limit, cursor }) =>
 			guard("Try again, and leave out the cursor to start from the newest note.", async () => {
-				const page = await listNotes(limit, cursor);
+				const page = await listNotes(identity, limit, cursor);
 				const lines = page.notes.map((note) => `${note.id} | ${note.account}: ${note.preview}`);
 				const more =
 					page.nextCursor === undefined ? "" : `\nOlder notes: cursor ${page.nextCursor}`;
@@ -97,7 +99,7 @@ export function createServer(notify: ServerNotifier): McpServer {
 		},
 		async (input) =>
 			guard("Try again in a moment.", async () => {
-				const note = await getNote(input.id);
+				const note = await getNote(identity, input.id);
 				return note === null ? notFound(input.id) : reply(`${describe(note)}\n${note.text}`, note);
 			}),
 	);
@@ -138,7 +140,7 @@ export function createServer(notify: ServerNotifier): McpServer {
 			guard(
 				"Call list_notes to check whether the note was saved before trying again.",
 				async () => {
-					const note = await createNote(input);
+					const note = await createNote(identity, input);
 					notify.resourcesChanged();
 					return reply(`Saved note ${describe(note)}`, note);
 				},
@@ -163,11 +165,48 @@ export function createServer(notify: ServerNotifier): McpServer {
 		},
 		async (input) =>
 			guard("Call get_note with the same id to check whether it is still there.", async () => {
-				const note = await deleteNote(input.id);
+				const note = await deleteNote(identity, input.id);
 				if (note !== null) {
 					notify.resourcesChanged();
 				}
 				return note === null ? notFound(input.id) : reply(`Deleted note ${describe(note)}`, note);
+			}),
+	);
+
+	// Only admins may see who is in the company. The role comes from the database
+	// on every request (see tenant.ts), so a demotion works on the next call.
+	// Hiding a tool is not protection: the check below runs on every call.
+	server.registerTool(
+		"list_company_members",
+		{
+			title: "List company members",
+			description:
+				"List the people in the signed-in user's company with their roles. Admin only: a member gets an error. Use this when an admin asks who has access.",
+			inputSchema: z.object({}),
+			outputSchema: z.object({
+				members: z.array(z.object({ name: z.string(), email: z.string(), role: z.string() })),
+			}),
+			annotations: READ_ONLY,
+		},
+		async () =>
+			guard("Try again in a moment.", async () => {
+				if (identity.role !== "admin") {
+					return fail(
+						"Forbidden (403): only a company admin may list the members. Ask an admin of your company.",
+					);
+				}
+				const { results } = await env.DB.prepare(
+					"SELECT u.name, u.email, m.role FROM member m JOIN user u ON u.id = m.userId WHERE m.organizationId = ?1 ORDER BY u.name",
+				)
+					.bind(identity.orgId)
+					.all<{ name: string; email: string; role: string }>();
+				// The names and roles go in the text too, because not every client shows
+				// the model structuredContent.
+				const lines = results.map((m) => `${m.name} | ${m.email} | ${m.role}`);
+				return reply(
+					`${results.length} member(s) in your company (name | email | role):\n${lines.join("\n")}`,
+					{ members: results },
+				);
 			}),
 	);
 
@@ -178,7 +217,7 @@ export function createServer(notify: ServerNotifier): McpServer {
 		new ResourceTemplate("note://{id}", {
 			// Powers the picker. Only the newest 50 are listed, to keep it small.
 			list: async () => {
-				const page = await listNotes(50);
+				const page = await listNotes(identity, 50);
 				return {
 					resources: page.notes.map((note) => {
 						// Clients show title first, and the template's own title would
@@ -203,7 +242,7 @@ export function createServer(notify: ServerNotifier): McpServer {
 		async (uri, variables) => {
 			const noteId = Array.isArray(variables.id) ? variables.id[0] : variables.id;
 			const parsed = id.safeParse(noteId);
-			const note = parsed.success ? await getNote(parsed.data) : null;
+			const note = parsed.success ? await getNote(identity, parsed.data) : null;
 			if (note === null) {
 				throw new ResourceNotFoundError(uri.href);
 			}
