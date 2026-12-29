@@ -1,0 +1,5 @@
+# Copy this file to .dev.vars (which git ignores) and fill in the values.
+# Generate the secret with: openssl rand -base64 32
+BETTER_AUTH_SECRET=replace-with-a-long-random-value
+# Where the local Worker runs, with no trailing slash.
+BETTER_AUTH_URL=http://localhost:5173
